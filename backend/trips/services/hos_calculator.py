@@ -131,22 +131,26 @@ class HOSPlanner:
     def _hours_into_duty_window(self):
         return (self.state.clock - self.state.duty_window_start).total_seconds() / 3600.0
 
-    def _ensure_cycle_capacity(self, needed_hours, coords, label):
-        """Insert a 34-hour restart if there isn't enough cycle capacity left."""
-        if self.state.cycle_hours_used + needed_hours > MAX_CYCLE_HOURS + EPS:
-            lat, lng = coords
-            arrival = self.state.clock
-            self._add_segment(OFF_DUTY, RESTART_DURATION_HOURS, note="34-hour restart (70-hour cycle reached)")
-            self.state.stops.append(
-                Stop("restart", f"34-hour restart near {label}", lat, lng, arrival, self.state.clock)
-            )
-
-    def add_on_duty_task(self, duration_hours, note, coords, stop_type):
-        self._ensure_cycle_capacity(duration_hours, coords, note)
+    def _insert_stop(self, stop_type, status, duration_hours, note, coords):
+        """Add a duty segment and record it as a Stop for the map/stops list."""
         lat, lng = coords
         arrival = self.state.clock
-        self._add_segment(ON_DUTY, duration_hours, note=note)
+        self._add_segment(status, duration_hours, note=note)
         self.state.stops.append(Stop(stop_type, note, lat, lng, arrival, self.state.clock))
+
+    def _insert_restart(self, coords):
+        self._insert_stop(
+            "restart", OFF_DUTY, RESTART_DURATION_HOURS, "34-hour restart (70-hour cycle reached)", coords
+        )
+
+    def _ensure_cycle_capacity(self, needed_hours, coords):
+        """Insert a 34-hour restart if there isn't enough cycle capacity left."""
+        if self.state.cycle_hours_used + needed_hours > MAX_CYCLE_HOURS + EPS:
+            self._insert_restart(coords)
+
+    def add_on_duty_task(self, duration_hours, note, coords, stop_type):
+        self._ensure_cycle_capacity(duration_hours, coords)
+        self._insert_stop(stop_type, ON_DUTY, duration_hours, note, coords)
 
     def drive_leg(self, distance_miles, duration_hours, start_coords, end_coords, leg_label):
         if distance_miles <= EPS or duration_hours <= EPS:
@@ -192,29 +196,15 @@ class HOSPlanner:
 
             fraction = min(1.0, miles_driven_in_leg / distance_miles)
             coords = _interpolate_point(start_coords, end_coords, fraction)
-            lat, lng = coords
-            arrival = self.state.clock
 
             if limiting_key == "cycle":
-                self._add_segment(OFF_DUTY, RESTART_DURATION_HOURS, note="34-hour restart (70-hour cycle reached)")
-                self.state.stops.append(
-                    Stop("restart", "34-hour restart", lat, lng, arrival, self.state.clock)
-                )
+                self._insert_restart(coords)
             elif limiting_key == "window":
-                self._add_segment(OFF_DUTY, MIN_OFF_DUTY_RESET_HOURS, note="Required 10-hour rest break")
-                self.state.stops.append(
-                    Stop("rest", "10-hour rest break", lat, lng, arrival, self.state.clock)
-                )
+                self._insert_stop("rest", OFF_DUTY, MIN_OFF_DUTY_RESET_HOURS, "10-hour rest break", coords)
             elif limiting_key == "break":
-                self._add_segment(OFF_DUTY, BREAK_DURATION_HOURS, note="Required 30-minute break")
-                self.state.stops.append(
-                    Stop("break", "30-minute break", lat, lng, arrival, self.state.clock)
-                )
+                self._insert_stop("break", OFF_DUTY, BREAK_DURATION_HOURS, "30-minute break", coords)
             elif limiting_key == "fuel":
-                self._add_segment(ON_DUTY, FUEL_STOP_DURATION_HOURS, note="Fuel stop")
-                self.state.stops.append(
-                    Stop("fuel", "Fuel stop", lat, lng, arrival, self.state.clock)
-                )
+                self._insert_stop("fuel", ON_DUTY, FUEL_STOP_DURATION_HOURS, "Fuel stop", coords)
                 self.state.miles_since_fuel = 0.0
 
 
